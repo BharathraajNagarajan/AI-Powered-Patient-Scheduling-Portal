@@ -51,7 +51,7 @@ PM2 cluster (Next.js, one worker per CPU core)
 
 **Server-owned session.** The browser stores only a session id. Patient details, the matched provider, the selected slot, the booking status, and the transcript live in SQLite. Requests carry the session id and nothing else, so a client cannot forge a booking status or a slot.
 
-**Semantic matching with keyword fallback.** Provider profiles and the patient's complaint are embedded and compared by cosine similarity. The top match is accepted only if its score is at least 0.35. Conditions the clinic does not treat, or a top score below the threshold, produce no match. If the embedding call fails, the app falls back to keyword matching and logs which path ran. Provider vectors are cached in SQLite by model and text hash.
+**Semantic matching with keyword fallback.** Provider profiles and the patient's complaint are embedded and compared by cosine similarity, and the result falls into a confidence band. The app auto-matches when the top score is at least 0.20 (`HIGH_THRESHOLD`) and leads the second provider by at least 0.11 (`MIN_MARGIN`). When the top score is at least 0.12 (`LOW_THRESHOLD`) but the match is not clear, the receptionist asks one clarifying question and then offers the two closest specialists to choose from. Below that, it declines politely. A blocklist catches conditions the clinic does not treat before any scoring, so they never match. If the embedding call fails, the app falls back to keyword matching and logs which path ran. Provider vectors are cached in SQLite by model and text hash.
 
 **MOCK_LLM for testing.** With `MOCK_LLM=true` the chat returns deterministic replies and matching uses keywords only. Tests and load tests run without an OpenAI key and without cost.
 
@@ -94,11 +94,11 @@ Environment variables:
 npm test
 ```
 
-Vitest runs against a temporary database per test. The suite covers input validation, reservation expiry, 20 parallel booking attempts on one slot (exactly one succeeds), mapping from structured model output to state changes (bad slot numbers and confirmation without a hold are rejected), cosine similarity and the match threshold, retry behavior, and the rate limiter.
+Vitest runs against a temporary database per test. The suite covers input validation, reservation expiry, 20 parallel booking attempts on one slot (exactly one succeeds), mapping from structured model output to state changes (bad slot numbers and confirmation without a hold are rejected), cosine similarity and the confidence band, retry behavior, and the rate limiter.
 
 ## Matching calibration
 
-With `OPENAI_API_KEY` in `.env.local`, `npm run calibrate` scores a labeled set of complaints (`tests/fixtures/matching-cases.json`) against every provider, sweeps the threshold, and prints the best value. Add `-- --apply` to write it into `lib/matching.ts`. `npm run test:live` runs the same cases as tests against the real API; plain `npm test` stays offline.
+With `OPENAI_API_KEY` in `.env.local`, `npm run calibrate` scores a labeled set of complaints (`tests/fixtures/matching-cases.json`) against every provider, sweeps the three band constants (`HIGH_THRESHOLD`, `LOW_THRESHOLD`, `MIN_MARGIN`), keeps only combinations where no unsupported case is auto-matched, and prints the best one. Add `-- --apply` to write them into `lib/matching.ts`. `npm run test:live` runs the same cases as tests against the real API; plain `npm test` stays offline.
 
 ## Load testing
 
@@ -106,11 +106,13 @@ With `OPENAI_API_KEY` in `.env.local`, `npm run calibrate` scores a labeled set 
 
 | Date | Target | Peak VUs | http_req_failed | p95 latency | Notes |
 |------|--------|----------|-----------------|-------------|-------|
-|      |        |          |                 |             |       |
+| 2026-10-22 | t3.small | 500 | 0.00% | 18.8 ms (overall) | 33840 requests, 504 bookings, integrity OK |
+
+The model was mocked, so the test measures application code, with 6 to 9 seconds of think time per virtual user after each booking flow (5 seconds when no slot is left). Per-endpoint numbers are in [loadtest/README.md](loadtest/README.md#results).
 
 ## Deployment
 
-Target: Ubuntu 22.04 with a domain pointing at the server.
+Target: Ubuntu 24.04 LTS with a domain pointing at the server.
 
 1. Bootstrap the machine once: `sudo bash deploy/setup.sh`. It adds a 2 GB swapfile, installs Node 22, build tools, Nginx, Certbot, and PM2, registers PM2 to start on boot, and opens ports 22, 80, and 443.
 2. Clone the repository as the app user and create `.env` from `.env.example`.
@@ -125,7 +127,7 @@ The app listens on 127.0.0.1 only, so just Nginx can reach it. Nginx overwrites 
 - Not HIPAA compliant. The app stores patient details without encryption at rest and has no audit trail. Do not use it with real patient data.
 - The providers and their schedules are demo data. There is no calendar or EHR integration.
 - There is no patient authentication. The session id acts as a bearer token, so anyone who has it can view and continue that session.
-- Semantic matching has not been tuned on real complaints. The 0.35 threshold is a starting value.
+- The matching band was calibrated on 21 labeled complaints against the real API (21 of 21 correct), which is a small set. It should be recalibrated on real traffic.
 - SMS delivery depends on Twilio number verification.
 
 Built by Bharathraaj Nagarajan.

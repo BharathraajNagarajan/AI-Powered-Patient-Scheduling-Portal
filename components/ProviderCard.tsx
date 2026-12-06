@@ -27,9 +27,12 @@ export function ProviderCard({ name, specialty, matchScore = null, disabled, onC
         </button>
       ) : (
         matchScore !== null && (
-          <p className="m-0 text-right text-xs text-white/50">
-            Match score
-            <span className="block text-sm font-semibold text-white/80">{Math.round(matchScore * 100)}%</span>
+          <p
+            className="m-0 text-right text-xs text-white/50"
+            title="Cosine similarity between the complaint and the specialist profile. Not a probability."
+          >
+            Similarity
+            <span className="block text-sm font-semibold text-white/80">{matchScore.toFixed(2)}</span>
           </p>
         )
       )}
